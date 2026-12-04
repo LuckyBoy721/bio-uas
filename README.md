@@ -1,7 +1,6 @@
 # Proyek UAS Bioinformatika — Kelompok 4
 
-Halo teman-teman! 👋  
-Saya sebagai **Anggota 1** (bagian *Alur Kerja Bioinformatika & Analisis Ekspresi Diferensial*) sudah menyelesaikan tahap awal pengolahan data proyek kita. README ini saya buat supaya kalian—terutama **Anggota 2** dan **Anggota 3**—bisa langsung paham apa saja yang sudah saya kerjakan, file apa saja yang tersedia, dan bagaimana cara memakai hasilnya untuk bagian kalian masing-masing tanpa harus mengulang dari nol.
+lanjutkan bosq
 
 ---
 
