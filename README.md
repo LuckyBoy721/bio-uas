@@ -1,121 +1,114 @@
 # Proyek UAS Bioinformatika — Kelompok 4
 
-lanjutkan bosq
+Status saat ini: **Alur kerja Anggota 1 (`DESeq2`) dan Anggota 2 (`Deteksi Komunitas Jaringan PPI Louvain/Leiden`) sudah selesai dan seluruh berkas `.rds` siap diintegrasikan oleh Anggota 3 ke R Shiny (`app.R`).**
 
 ---
 
 ## 1. Ringkasan Proyek & Dataset
 
-- **Topik:** Disfungsi Pulau Langerhans Pankreas pada Diabetes Melitus Tipe 2 (mendukung **SDG 3: Kehidupan Sehat dan Sejahtera**).
-- **Sumber Data:** NCBI GEO **`GSE164416`** (Wigger et al., 2021, *Nature Metabolism*, 3(7):1017–1031).
+- **Topik:** Disfungsi Pulau Langerhans Pankreas pada Diabetes Melitus Tipe 2 (mendukung **SDG 3: Kehidupan Sehat dan Sejahtera** & **SDG 12: Etika Sains Terbuka**).
+- **Sumber Data:** NCBI GEO **`GSE164416`** (Wigger et al., 2021, *Nature Metabolism*, 3(7):1017–1031) & **STRING v12** (*Homo sapiens*, Taxon `9606`).
 - **Kelompok yang Dibandingkan:**
   - **T2D (Type 2 Diabetes):** 39 sampel
   - **ND (Non-Diabetic / Kontrol Sehat):** 18 sampel
 
 ---
 
-## 2. Apa Saja yang Sudah Saya Kerjakan?
+## 2. Bagian Anggota 1 — Alur Kerja Inti Transkriptomik (`DESeq2`)
 
-Seluruh proses analisis sudah saya satukan di skrip [`01_analysis_pipeline.R`](01_analysis_pipeline.R) dan sudah saya jalankan sampai selesai. Secara berurutan, ini yang dilakukan di dalam skrip tersebut:
+Seluruh proses analisis ekspresi diferensial disatukan di skrip [`01_analysis_pipeline.R`](01_analysis_pipeline.R) (detail teknis di [`README_Anggota1.md`](README_Anggota1.md)):
 
-1. **Akuisisi Data Otomatis (`data/`):**
-   - Mengunduh matriks *raw counts* HTSeq (`GSE164416_DP_htseq_counts.txt.gz`) dan metadata klinis sampel (`GSE164416_series_matrix.txt.gz`) dari NCBI GEO.
-   - File mentah sudah tersimpan di folder `data/`, jadi kalau skrip dijalankan ulang tidak perlu mengunduh lagi.
-
-2. **Pembersihan & Pencocokan Sampel:**
-   - Memfilter metadata untuk mengambil sampel kondisi **`ND`** (n = 18) dan **`T2D`** (n = 39).
-   - Membersihkan baris ringkasan HTSeq (yang diawali `__`) dan menyamakan urutan kolom matriks *counts* dengan metadata sampel.
-
-3. **Filtering & Pemodelan `DESeq2`:**
-   - Menyaring gen dengan ekspresi rendah (hanya mempertahankan gen dengan `>= 10` *counts* pada minimal `10` sampel) → tersisa **20.430 gen**.
-   - Menjalankan analisis ekspresi diferensial `DESeq2` (`design = ~ condition`, kontras `T2D` vs `ND`, uji Wald + koreksi FDR `padj < 0.05`).
-
-4. **Anotasi Gen:**
-   - Mengonversi **Ensembl ID** menjadi **HGNC Gene Symbol** menggunakan `org.Hs.eg.db`.
-   - Memberi label status regulasi (`Upregulated`, `Downregulated`, atau `Tidak Signifikan`) dengan ambang batas `padj < 0.05` dan `|log2FoldChange| >= 1`.
-
-5. **Pembuatan 3 Visualisasi Wajib (`output/`):**
-   - **PCA Plot** (`output/01_pca_plot.png`) — menunjukkan pemisahan profil transkriptom antara `ND` dan `T2D` (PC1: 41,3%, PC2: 14,5%) setelah transformasi VST.
-   - **Volcano Plot** (`output/02_volcano_plot.png`) — memvisualisasikan distribusi gen naik/turun beserta label 15 gen paling signifikan.
-   - **Clustered Heatmap** (`output/03_clustered_heatmap.png`) — menampilkan 40 DEG teratas dengan normalisasi baris (*row scaling*) dan metode klastering `ward.D2`.
-
-6. **Ekspor Hasil Siap Pakai (`output/`):**
-   - Menyimpan seluruh tabel hasil dalam format `.csv` dan satu bundel objek `.rds` yang siap langsung dipakai oleh Anggota 2 dan Anggota 3.
+1. **Akuisisi & Pembersihan Data (`data/`):** Mengunduh *raw counts* HTSeq & metadata `GSE164416`, menyaring sampel `ND` (n = 18) dan `T2D` (n = 39), serta mempertahankan **20.430 gen** (`>= 10` *counts* pada minimal `10` sampel).
+2. **Pemodelan `DESeq2` & Anotasi:** Uji Wald dengan koreksi FDR (`padj < 0.05`) dan konversi Ensembl ID ke HGNC Gene Symbol (`org.Hs.eg.db`).
+   - **2.342 gen** signifikan pada `padj < 0.05`.
+   - **615 DEG ketat** (`padj < 0.05` & `|log2FoldChange| >= 1`): **580 Upregulated** (mis. *DKK3*, *KCNAB2*, *HSD17B13*, *ALDOB*, *SAA1*) dan **35 Downregulated** (mis. *ARG2*, *CLTRN*, *RNF6*, *SLC2A2*, *PIGA*).
+3. **3 Visualisasi Inti Wajib (`output/`):**
+   - `output/01_pca_plot.png` (PC1: 41,3%, PC2: 14,5%)
+   - `output/02_volcano_plot.png`
+   - `output/03_clustered_heatmap.png` (Top 40 DEG, `ward.D2`)
 
 ---
 
-## 3. Ringkasan Hasil Analisis
+## 3. Bagian Anggota 2 — Deteksi Komunitas Jaringan PPI & Modul Metabolik
 
-Dari **20.430 gen** yang lolos *filtering*:
-- **2.342 gen** signifikan secara statistik pada `padj < 0.05` (tersimpan di `output/kel4_deg_significant.csv`).
-- Dari jumlah tersebut, terdapat **615 gen** yang juga memenuhi ambang perubahan ekspresi ketat (`|log2FoldChange| >= 1` dan `padj < 0.05`):
-  - **Upregulated (naik pada T2D):** **580 gen** (contoh teratas: *DKK3*, *KCNAB2*, *HSD17B13*, *PCOLCE2*, *PRIMA1*)
-  - **Downregulated (turun pada T2D):** **35 gen** (contoh teratas: *ARG2*, *CLTRN*, *RNF6*, *SLC2A2*, *PIGA*)
-- **19.815 gen** sisanya berstatus `Tidak Signifikan`.
+Seluruh analitik graf jaringan biologis disatukan di [`02_ppi_community_analysis.Rmd`](02_ppi_community_analysis.Rmd) dan [`02_ppi_community_analysis.R`](02_ppi_community_analysis.R) (detail lengkap di [`README_Anggota2.md`](README_Anggota2.md)):
+
+1. **Konstruksi Jaringan PPI (`STRING v12`, skor $\ge 0.40$):**
+   - Pengayaan interaksi PPI sangat signifikan (**3.117 interaksi teramati** vs **837 ekspektasi acak**, $p = 1 \times 10^{-64}$).
+   - Komponen terhubung terbesar (**LCC**) memuat **403 protein** dan **3.113 interaksi**.
+2. **Klasterisasi Komunitas (`Louvain` vs `Leiden`) & Validasi Statistik (500x Permutasi):**
+   - **Leiden (Terpilih Utama):** **13 komunitas** (9 modul utama $\ge 5$ protein), Modularitas **$Q = 0.4707$** ($Z = 86.26$, $p = 0.001996$).
+   - **Louvain:** **11 komunitas**, Modularitas **$Q = 0.4622$** ($Z = 83.97$, $p = 0.001996$).
+   - Konsistensi antar-metode tinggi (**NMI = 0.8037**, **ARI = 0.7746**).
+3. **Sentralitas & Modul Protein Metabolik yang Terganggu pada T2D:**
+   - Teridentifikasi **17 protein Hub-Bottleneck** (`PTPRC`, `FN1`, `COL1A1`, `CSF1R`, `ITGB2`, `CCL5`, `CD74`, `AGT`, `C1QA`, `MMP2`, dll.).
+   - Pengayaan jalur (`KEGG`, `Reactome`, `WikiPathways`, `GO Process`, `FDR < 0.05`) menghasilkan **1.246 istilah signifikan** (132 jalur terkait metabolisme/islet), mengungkap gangguan utama pada:
+     - **Modul 1 (n=99):** Inflamasi makrofag pulau Langerhans (*insulitis*), sinyal *PI3K-Akt-mTOR*, & metabolisme lipid-aterosklerosis.
+     - **Modul 2 (n=93):** Sinyal hormon pulau pankreas (`IAPP`, `ADIPOQ`, `AGT`), transpor glukosa sel beta (`SLC2A2`/GLUT2) & asam amino (`CLTRN`), serta metabolisme taurin/eikosanoid.
+     - **Modul 3 (n=92):** *Remodeling* matriks ekstraseluler (ECM) & fibrosis pulau pankreas (`FN1`, `COL1A1`, `MMP2`).
+     - **Modul 4 (n=40) & Modul 5 (n=22):** Kaskade komplemen (`C1QA/B/C`), stres oksidatif (`DUOX2`), dan regenerasi pankreas (`REG3A/G`).
+4. **4 Visualisasi Ekstensi Graf (`output/`):**
+   - `output/04_ppi_community_network.png`
+   - `output/05_ppi_modularity_validation.png`
+   - `output/06_ppi_hub_centrality.png`
+   - `output/07_ppi_module_enrichment.png`
 
 ---
 
 ## 4. Struktur Folder Saat Ini
 
 ```text
-kel4_bioinfo_uas/
-├── 01_analysis_pipeline.R              # Skrip utama analisis Anggota 1
-├── README.md                           # Dokumentasi ini (untuk seluruh tim)
-├── README_Anggota1.md                  # Catatan ringkas teknis Anggota 1
+bio-uas/
+├── 01_analysis_pipeline.R                  # Skrip utama DESeq2 (Anggota 1)
+├── 02_ppi_community_analysis.Rmd           # Notebook R Markdown PPI & Komunitas (Anggota 2)
+├── 02_ppi_community_analysis.R             # Skrip R PPI & Komunitas (Anggota 2)
+├── README.md                               # Dokumentasi utama tim
+├── README_Anggota1.md                      # Catatan teknis Anggota 1
+├── README_Anggota2.md                      # Catatan teknis Anggota 2
 ├── data/
 │   ├── GSE164416_DP_htseq_counts.txt.gz
-│   └── GSE164416_series_matrix.txt.gz
+│   ├── GSE164416_series_matrix.txt.gz
+│   └── string_*.tsv                        # Cache lokal STRING v12 API (Anggota 2)
 └── output/
     ├── 01_pca_plot.png
     ├── 02_volcano_plot.png
     ├── 03_clustered_heatmap.png
-    ├── kel4_all_genes.csv              # Semua 20.430 gen hasil DESeq2
-    ├── kel4_deg_significant.csv        # 2.342 gen dengan padj < 0.05
-    └── kel4_deseq2_results.rds         # Bundel data siap pakai untuk R / Shiny
+    ├── 04_ppi_community_network.png
+    ├── 05_ppi_modularity_validation.png
+    ├── 06_ppi_hub_centrality.png
+    ├── 07_ppi_module_enrichment.png
+    ├── kel4_all_genes.csv
+    ├── kel4_deg_significant.csv
+    ├── kel4_ppi_nodes_centrality.csv
+    ├── kel4_ppi_edges.csv
+    ├── kel4_ppi_module_summary.csv
+    ├── kel4_ppi_module_enrichment.csv
+    ├── kel4_ppi_validation_stats.csv
+    ├── kel4_deseq2_results.rds             # Bundel DESeq2 untuk R Shiny
+    └── kel4_ppi_results.rds                # Bundel Jaringan PPI & Komunitas untuk R Shiny
 ```
 
 ---
 
-## 5. Panduan Pakai untuk Teman-Teman (Anggota 2 & Anggota 3)
+## 5. Panduan Pakai untuk Anggota 3 (Dashboard R Shiny `app.R`)
 
-Kalian **tidak perlu** menjalankan `DESeq2` lagi. Langsung saja muat file `output/kel4_deseq2_results.rds` di R:
-
-```r
-bundle <- readRDS("output/kel4_deseq2_results.rds")
-```
-
-Isi di dalam `bundle`:
-- `bundle$res_df` → `data.frame` hasil DEG lengkap (`ensembl_id`, `gene_symbol`, `label_id`, `baseMean`, `log2FoldChange`, `lfcSE`, `stat`, `pvalue`, `padj`, `regulation`).
-- `bundle$vst_mat` → matriks ekspresi hasil transformasi VST (baris = `ensembl_id`, kolom = `sample_id`). Cocok untuk membuat *Clustered Heatmap* dinamis di Shiny.
-- `bundle$pca_df` → koordinat PCA (`PC1`, `PC2`, `condition`, `name`) untuk plot PCA interaktif.
-- `bundle$percentVar` → persentase variansi `PC1` (`41.3`) dan `PC2` (`14.5`).
-- `bundle$coldata` → metadata 57 sampel (`gsm`, `title`, `sample_id`, `condition`).
-- `bundle$dataset_info` → informasi aksesi (`GSE164416`), judul paper, sitasi, dan ringkasan perbandingan (`T2D n=39 vs ND n=18`).
-
-### Untuk Anggota 2 (Analisis Jaringan PPI / Pengayaan Fungsional)
-- Jika ingin mengambil daftar gen DEG berlabel simbol gen yang valid (untuk STRING-db, `clusterProfiler`, dll.), bisa langsung filter dari `bundle$res_df` atau `output/kel4_deg_significant.csv`:
-  ```r
-  deg_ppi <- subset(
-    bundle$res_df,
-    regulation != "Tidak Signifikan" & !is.na(gene_symbol)
-  )
-  ```
-- Kalau butuh semua gen dengan `padj < 0.05` tanpa batas `|log2FC| >= 1`, bisa langsung baca `output/kel4_deg_significant.csv`.
-
-### Untuk Anggota 3 (Dashboard R Shiny `app.R`)
-- Cukup panggil `bundle <- readRDS("output/kel4_deseq2_results.rds")` di awal `app.R` (atau `global.R`).
-- Semua komponen yang dibutuhkan untuk menampilkan ringkasan dataset (`dataset_info`), plot PCA (`pca_df` & `percentVar`), Volcano Plot (`res_df`), tabel DEG (`res_df`), dan Heatmap dinamis (`vst_mat` + `coldata`) sudah tersedia di dalam satu file `.rds` tersebut.
-
----
-
-## 6. Jika Ingin Menjalankan Ulang Skrip
-
-Pastikan *working directory* R berada di dalam folder `kel4_bioinfo_uas/`, lalu jalankan:
+Seluruh komputasi berat (`DESeq2`, tata letak jaringan PPI, klasterisasi Louvain/Leiden, permutasi modularitas, dan pengayaan jalur) **sudah selesai dihitung sebelumnya**. Di awal `app.R`, cukup muat kedua berkas `.rds` berikut agar aplikasi ringan dan bebas *timeout* di `shinyapps.io`:
 
 ```r
-source("01_analysis_pipeline.R")
+deseq_bundle <- readRDS("output/kel4_deseq2_results.rds")
+ppi_bundle   <- readRDS("output/kel4_ppi_results.rds")
 ```
 
-Paket R yang dibutuhkan: `DESeq2`, `ggplot2`, `ggrepel`, `pheatmap`, `dplyr`, `tibble`, `org.Hs.eg.db`, dan `AnnotationDbi`.
+### Isi `deseq_bundle` (`kel4_deseq2_results.rds`):
+- `deseq_bundle$dataset_info` → nomor aksesi (`GSE164416`), judul, sitasi Wigger et al. (2021), dan perbandingan sampel (untuk halaman utama Etika Sains Terbuka / SDG 12).
+- `deseq_bundle$pca_df` & `deseq_bundle$percentVar` → koordinat & variansi PCA.
+- `deseq_bundle$res_df` → hasil lengkap 20.430 gen untuk *slider* dinamis `log2FoldChange` & `padj` pada Volcano Plot dan tabel pencarian gen.
+- `deseq_bundle$vst_mat` & `deseq_bundle$coldata` → matriks ekspresi VST untuk *Clustered Heatmap* dinamis.
 
-Kalau ada bagian yang masih membingungkan atau ada kolom tambahan yang kalian butuhkan dari data `DESeq2`-nya, kabari saja ya!
+### Isi `ppi_bundle` (`kel4_ppi_results.rds`):
+- `ppi_bundle$nodes_df` → `data.frame` 403 protein LCC lengkap dengan koordinat tata letak (`x`, `y`), `community_id`, `community_label`, `degree`, `strength`, `betweenness`, `closeness`, `eigenvector`, dan `peran_topologi` (*Hub-Bottleneck*, *Hub*, *Bottleneck*, *Reguler*).
+- `ppi_bundle$edges_df` → `data.frame` 3.113 interaksi lengkap dengan koordinat garis (`x_from`, `y_from`, `x_to`, `y_to`) dan status `intra_module` (bisa langsung di-plot dengan `ggplot2` / `plotly` / `visNetwork` dan difilter per modul!).
+- `ppi_bundle$module_summary` → tabel ringkasan komunitas/modul beserta 5 *hub genes* dan jalur utama.
+- `ppi_bundle$module_enrichment` → tabel 1.246 jalur signifikan (`KEGG`, `Reactome`, `WikiPathways`, `GO Process`) yang dapat difilter per `community_id` atau `category`.
+- `ppi_bundle$validation_summary` & `ppi_bundle$perm_null_df` → metrik validasi Louvain vs Leiden ($Q$, $Z$-score, $p$-value, NMI, ARI).
+- `ppi_bundle$pal_modules` → palet warna standar tiap modul komunitas.
