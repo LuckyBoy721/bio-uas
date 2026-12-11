@@ -1,0 +1,385 @@
+---
+title: "IsletScreen-T2D: Analisis Ekspresi Diferensial dan Modul Jaringan Protein
+  pada Disfungsi Pulau Langerhans Pankreas Diabetes Melitus Tipe 2"
+author:
+- Muhammad Radifan Asyauri (23031554114)
+- Eko Hadi Prasetiyo (23031554121)
+- Dafanov Dixie Einkinderen (23031554201)
+date: "Desember 2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    toc: true
+    number_sections: true
+    fig_caption: true
+  word_document:
+    toc: true
+  html_document:
+    toc: true
+    df_print: paged
+lang: id
+subtitle: Laporan Teknis Proyek UAS Bioinformatika, Kelompok 4
+mainfont: Times New Roman
+fontsize: 12pt
+geometry: margin=2.5cm
+header-includes: \usepackage{graphicx}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.align = "center", out.width = "92%", dpi = 200)
+library(ggplot2); library(ggrepel); library(pheatmap); library(dplyr); library(knitr)
+
+# Letakkan berkas ini di folder proyek yang berisi folder output/
+b1 <- readRDS("output/kel4_deseq2_results.rds")
+b2 <- readRDS("output/kel4_ppi_results.rds")
+
+res_df <- b1$res_df;  vst_mat <- b1$vst_mat;  pca_df <- b1$pca_df
+percentVar <- b1$percentVar;  coldata <- b1$coldata
+nodes_df <- b2$nodes_df;  edges_df <- b2$edges_df
+mod_summary <- b2$module_summary;  mod_enrich <- b2$module_enrichment
+val_summary <- b2$validation_summary;  best_method <- b2$best_method
+
+# Ambang yang sama dengan nilai awal slider pada aplikasi
+PADJ <- 0.05; LFC <- 1; TOPN <- 35
+
+COL_COND <- c(ND = "#2980B9", T2D = "#C0392B")
+COL_REG  <- c(Upregulated = "#C0392B", Downregulated = "#2980B9", `Tidak Signifikan` = "grey75")
+
+klasifikasi <- function(padj, lfc, padj_thr, lfc_thr) {
+  case_when(
+    !is.na(padj) & padj < padj_thr & lfc >=  lfc_thr ~ "Upregulated",
+    !is.na(padj) & padj < padj_thr & lfc <= -lfc_thr ~ "Downregulated",
+    TRUE ~ "Tidak Signifikan")
+}
+is_yes <- function(x) tolower(trimws(as.character(x))) %in% c("true", "ya", "yes", "1", "t", "y")
+gabung_nama <- function(x) {
+  x <- unique(as.character(x)); x <- x[!is.na(x) & x != ""]
+  if (length(x) <= 1) return(paste(x, collapse = ""))
+  paste0(paste(x[-length(x)], collapse = ", "), " dan ", x[length(x)])
+}
+# Format angka berkonvensi Indonesia (koma desimal, titik ribuan)
+dec   <- function(x, d = 1) format(round(x, d), nsmall = d, decimal.mark = ",", big.mark = ".")
+fmt_p <- function(x) format(signif(x, 3), scientific = TRUE, decimal.mark = ",")
+
+res_df <- res_df %>%
+  mutate(label_tampil = ifelse(is.na(gene_symbol) | gene_symbol == "", ensembl_id, as.character(gene_symbol)),
+         status = klasifikasi(padj, log2FoldChange, PADJ, LFC))
+n_gen <- nrow(res_df)
+n_up  <- sum(res_df$status == "Upregulated")
+n_dn  <- sum(res_df$status == "Downregulated")
+n_deg <- n_up + n_dn
+n_t2d <- sum(coldata$condition == "T2D"); n_nd <- sum(coldata$condition == "ND")
+```
+
+```{r ringkasan, include=FALSE}
+# Statistik PCA
+p_pc1 <- tryCatch(wilcox.test(PC1 ~ condition, data = pca_df)$p.value, error = function(e) NA)
+p_pc2 <- tryCatch(wilcox.test(PC2 ~ condition, data = pca_df)$p.value, error = function(e) NA)
+sig1 <- !is.na(p_pc1) && p_pc1 < 0.05
+sig2 <- !is.na(p_pc2) && p_pc2 < 0.05
+kal_pca <- if (sig1 && sig2) {
+  "Kedua komponen utama berbeda nyata antar kondisi, sehingga kondisi penyakit berkontribusi pada struktur utama variansi transkriptom."
+} else if (sig1) {
+  "Hanya PC1 yang berbeda nyata antar kondisi, sehingga pemisahan T2D dan ND bersifat parsial."
+} else if (sig2) {
+  "Hanya PC2 yang berbeda nyata antar kondisi, sedangkan PC1 (variansi terbesar) tidak. Pemisahan T2D dan ND karenanya bersifat parsial, dan sumber variansi terbesar kemungkinan lebih berkaitan dengan heterogenitas antardonor atau faktor lain di luar status diabetes."
+} else {
+  "Tidak ada komponen utama yang berbeda nyata antar kondisi, sehingga variansi antardonor lebih dominan dibanding efek kondisi."
+}
+
+# Matriks heatmap (gen DEG teratas menurut padj)
+top_deg <- res_df %>% filter(status != "Tidak Signifikan") %>% arrange(padj) %>%
+  head(TOPN) %>% filter(ensembl_id %in% rownames(vst_mat))
+samp <- intersect(colnames(vst_mat), coldata$sample_id)
+mat_sub <- vst_mat[top_deg$ensembl_id, samp, drop = FALSE]
+rownames(mat_sub) <- make.unique(as.character(top_deg$label_id))
+ann_col <- data.frame(Kondisi = coldata$condition[match(samp, coldata$sample_id)], row.names = samp)
+
+purity <- NA
+if (nrow(mat_sub) >= 2) {
+  z  <- t(scale(t(mat_sub)))
+  cl <- cutree(hclust(dist(t(z)), "ward.D2"), 2)
+  tb <- table(cl, ann_col$Kondisi)
+  purity <- sum(apply(tb, 1, max)) / sum(tb)
+}
+
+# SLC2A2 (transporter glukosa GLUT2) bila ada pada hasil
+slc <- res_df %>% filter(gene_symbol == "SLC2A2") %>% head(1)
+
+# Hub PPI dan status DEG
+hubs <- nodes_df %>% arrange(desc(degree)) %>% head(10) %>%
+  mutate(Status = klasifikasi(padj, log2FoldChange, PADJ, LFC))
+rownames(hubs) <- NULL
+hubs_deg <- hubs %>% filter(Status != "Tidak Signifikan")
+
+# Pengayaan jalur
+enr <- mod_enrich %>%
+  mutate(fdr_num = suppressWarnings(as.numeric(as.character(fdr)))) %>%
+  filter(!is.na(fdr_num), fdr_num < 0.05) %>% arrange(fdr_num)
+enr_islet <- enr %>% filter(is_yes(terkait_metabolik_islet))
+
+# Validasi komunitas
+val_best <- val_summary %>% filter(tolower(metode) == tolower(best_method))
+n_edges <- nrow(edges_df)
+
+# Ringkasan modul: komunitas kecil digabung menjadi satu baris
+ms <- mod_summary %>%
+  mutate(fdr_num = suppressWarnings(as.numeric(as.character(jalur_utama_fdr))),
+         kecil = grepl("Kecil", modul_label, ignore.case = TRUE))
+ms_besar <- ms %>% filter(!kecil)
+ms_kecil <- ms %>% filter(kecil)
+```
+
+\newpage
+
+# Pendahuluan dan Keterkaitan SDGs
+
+## Latar Belakang
+
+Diabetes melitus tipe 2 (T2D) adalah penyakit metabolik kronis yang ditandai oleh hiperglikemia akibat resistensi insulin dan penurunan kemampuan sel beta pankreas dalam mensekresi insulin. Sel beta berada di pulau Langerhans (islet) pankreas, sehingga perubahan program ekspresi gen pada islet dapat mencerminkan disfungsi yang mendasari penyakit ini. Data transkriptomik RNA-Seq memungkinkan perubahan tersebut dikuantifikasi pada ribuan gen sekaligus, tetapi hasilnya sulit dieksplorasi oleh pengguna non-pemrogram.
+
+Proyek ini membangun **IsletScreen-T2D**, purwarupa aplikasi web interaktif berbasis R Shiny. Aplikasi ini memadukan analisis ekspresi diferensial (DESeq2) dengan analisis jaringan interaksi protein (PPI) dan deteksi komunitas untuk mengungkap modul protein yang mengalami gangguan pada islet pasien T2D.
+
+## Rumusan Masalah dan Tujuan
+
+1. Gen apa saja yang terekspresi diferensial pada islet T2D dibandingkan donor sehat (ND)?
+2. Bagaimana gen-gen tersebut tersusun dalam jaringan PPI, dan modul protein apa yang terbentuk?
+3. Jalur fungsional apa yang terkonsentrasi pada modul tersebut, dan apakah berkaitan dengan metabolisme islet?
+4. Bagaimana hasil analisis dikemas agar dapat dieksplorasi secara interaktif?
+
+## Keterkaitan dengan SDGs
+
+Proyek ini mendukung **SDG 3 (Kehidupan Sehat dan Sejahtera)**, khususnya target 3.4 tentang pengurangan kematian dini akibat penyakit tidak menular, melalui penapisan kandidat biomarker dan target terapi T2D. Proyek ini juga menerapkan prinsip sains terbuka (kaitan dengan **SDG 12**): data berasal dari repositori publik, nomor aksesi dan sitasi dicantumkan pada halaman utama aplikasi, dan seluruh kode tersedia di repositori GitHub (United Nations, 2015).
+
+# Sumber Dataset dan Metodologi
+
+## Sumber Dataset
+
+Data yang digunakan adalah RNA-Seq pulau pankreas manusia dengan aksesi **NCBI GEO GSE164416** (Wigger dkk., 2021), berupa matriks cacah mentah hasil HTSeq (`GSE164416_DP_htseq_counts.txt.gz`) beserta metadata dari berkas *series matrix*. Hanya sampel berlabel T2D dan ND yang dianalisis. Setelah penyaringan, analisis mencakup **`r dec(n_gen, 0)` gen** dan **`r nrow(coldata)` sampel** (`r n_t2d` T2D dan `r n_nd` kontrol ND). Data bersifat publik dan digunakan untuk tujuan akademik sesuai kebijakan NCBI/GEO dengan menyertakan sitasi publikasi asli; hak cipta data tetap pada penyedia asli.
+
+## Prapemrosesan dan Ekspresi Diferensial
+
+Komputasi berat dijalankan pada skrip terpisah (`01_analysis_pipeline.R`) dan hasilnya disimpan dalam berkas `.rds`. Baris ringkasan HTSeq (berawalan `__`) dibuang, kemudian gen disaring: hanya gen dengan cacah mentah $\geq$ 10 pada sedikitnya 10 sampel yang dipertahankan.
+
+Ekspresi diferensial dimodelkan dengan **DESeq2** (Love dkk., 2014) menggunakan distribusi Binomial Negatif, desain `~ condition` (tanpa kovariat tambahan), dan kontras T2D terhadap ND. Signifikansi diuji dengan uji Wald dan dikoreksi multiplisitas memakai metode Benjamini-Hochberg (Benjamini & Hochberg, 1995) dengan $\alpha$ = 0,05, dilaporkan sebagai *padj*. Nilai log2 fold change yang dilaporkan adalah estimasi mentah tanpa penyusutan (*shrinkage*). ID Ensembl dipetakan ke simbol gen HGNC memakai paket `org.Hs.eg.db`; gen tanpa simbol ditampilkan dengan ID Ensembl-nya.
+
+Gen diferensial (DEG) didefinisikan sebagai gen dengan padj < `r dec(PADJ, 2)` dan $|\log_2 FC| \geq$ `r LFC`; pada aplikasi, kedua ambang ini dapat diubah pengguna. Untuk PCA dan heatmap digunakan data hasil *variance stabilizing transformation* (VST, `blind = FALSE`). PCA dihitung dari 500 gen dengan variansi tertinggi (pengaturan bawaan fungsi `plotPCA`).
+
+## Jaringan PPI dan Deteksi Komunitas
+
+Interaksi antarprotein diambil dari basis data STRING (Szklarczyk dkk., 2023) untuk *Homo sapiens* (taksa 9606) melalui REST API STRING v12 dan dianalisis sebagai graf dengan paket igraph (Csárdi & Nepusz, 2006). Jaringan dibangun dari DEG unik yang memiliki simbol gen HGNC. Simbol dipetakan ke pengenal STRING, lalu interaksi fungsional diambil dengan skor kepercayaan gabungan STRING minimal 0,4 (kepercayaan sedang). Pasangan interaksi dibuat unik dan tak berarah, dan hanya komponen terhubung terbesar (*largest connected component*, LCC) yang dipertahankan untuk analisis selanjutnya; protein tanpa interaksi atau yang terpisah dari LCC tidak ikut dianalisis. Skor gabungan digunakan sebagai bobot sisi. Komunitas protein dideteksi dengan membandingkan algoritma Louvain (Blondel dkk., 2008) dan Leiden (Traag dkk., 2019), dan kesesuaian kedua partisi dinilai dengan NMI dan *adjusted Rand index*. Kualitas klasterisasi dinilai dengan **modularitas** teramati dan **z-score** terhadap 500 jaringan acak. Jaringan acak dibangkitkan dengan *degree-preserving rewiring* (`keeping_degseq`, jumlah iterasi 5 kali jumlah sisi) pada LCC, dengan bobot sisi diacak ulang; deteksi komunitas dijalankan kembali pada tiap jaringan acak untuk membentuk distribusi nol modularitas. Z-score dihitung sebagai (Q teramati − rerata Q nol) / simpangan baku Q nol, dan nilai p permutasi sebagai (1 + jumlah Q nol ≥ Q teramati) / (500 + 1). Algoritma dengan modularitas tertinggi dipilih sebagai partisi utama, yaitu **`r best_method`**, dan komunitas diberi nomor berdasarkan ukuran (Modul 1 = terbesar). Peran protein dalam jaringan dikuantifikasi dengan sentralitas *degree* (hub), *betweenness* (bottleneck), *closeness*, dan *eigenvector*, dengan hub dan bottleneck didefinisikan sebagai protein pada persentil ke-90 degree dan betweenness. Pengayaan fungsional dihitung per komunitas berukuran minimal 5 protein memakai layanan *enrichment* STRING, dengan basis data KEGG, Reactome, WikiPathways, dan GO Biological Process pada FDR < 0,05.
+
+## Perangkat Lunak
+
+Analisis dilakukan dengan `r R.version.string`. Paket utama: DESeq2 (`r tryCatch(as.character(packageVersion("DESeq2")), error = function(e) "-")`), igraph, httr (akses REST API STRING), ggplot2 (Wickham, 2016), pheatmap (Kolde, 2019), dan shiny.
+
+# Analisis Visual dan Interpretasi Biologis
+
+Seluruh angka pada bagian ini dihitung langsung dari berkas hasil analisis pada ambang padj < `r dec(PADJ, 2)` dan $|\log_2 FC| \geq$ `r LFC`.
+
+## Principal Component Analysis (PCA)
+
+```{r pca, fig.height=4.2, fig.cap="PCA transkriptom pulau pankreas (data VST, 500 gen paling bervariasi). Elips menunjukkan tingkat kepercayaan 90%."}
+ggplot(pca_df, aes(PC1, PC2, color = condition)) +
+  geom_point(size = 3.5, alpha = 0.85) +
+  stat_ellipse(level = 0.90, linetype = "dashed") +
+  scale_color_manual(values = COL_COND) +
+  labs(x = paste0("PC1: ", dec(percentVar[1]), "% variansi"),
+       y = paste0("PC2: ", dec(percentVar[2]), "% variansi"), color = "Kelompok") +
+  theme_minimal(base_size = 12) + theme(legend.position = "top")
+```
+
+PC1 menjelaskan **`r dec(percentVar[1])`%** dan PC2 **`r dec(percentVar[2])`%** variansi, sehingga kedua komponen bersama menangkap **`r dec(percentVar[1] + percentVar[2])`%** variansi data. Uji Wilcoxon terhadap skor komponen antar kondisi menghasilkan p = `r ifelse(is.na(p_pc1), "NA", fmt_p(p_pc1))` untuk PC1 dan p = `r ifelse(is.na(p_pc2), "NA", fmt_p(p_pc2))` untuk PC2. `r kal_pca` Elips kedua kelompok yang saling tumpang tindih sejalan dengan hal ini; karena itu pengujian dilakukan per gen dengan DESeq2, bukan berdasarkan pemisahan global.
+
+## Volcano Plot
+
+```{r volcano, fig.height=4.8, fig.cap="Volcano plot T2D terhadap ND. Garis putus-putus menunjukkan ambang padj dan log2FC."}
+dfv <- res_df %>% filter(!is.na(padj))
+lab <- dfv %>% filter(status != "Tidak Signifikan") %>% arrange(padj) %>% head(15)
+ggplot(dfv, aes(log2FoldChange, -log10(pmax(padj, 1e-300)), color = status)) +
+  geom_point(alpha = 0.65, size = 1.6) +
+  scale_color_manual(values = COL_REG) +
+  geom_vline(xintercept = c(-LFC, LFC), linetype = "dashed", color = "grey30") +
+  geom_hline(yintercept = -log10(PADJ), linetype = "dashed", color = "grey30") +
+  geom_text_repel(data = lab, aes(label = label_tampil), size = 3, max.overlaps = 15, show.legend = FALSE) +
+  labs(x = "log2 Fold Change (T2D / ND)", y = "-log10 padj", color = "Regulasi") +
+  theme_minimal(base_size = 12) + theme(legend.position = "top")
+```
+
+Dari `r dec(n_gen, 0)` gen yang diuji, terdapat **`r n_deg` DEG**: **`r n_up` upregulated** dan **`r n_dn` downregulated** pada T2D. `r ifelse(n_up > n_dn, paste0("Gen upregulated jauh lebih banyak (", dec(n_up / max(n_dn, 1), 1), " kali lipat) daripada downregulated. Ketimpangan ini perlu dibaca hati-hati karena desain tidak menyesuaikan kovariat donor dan bisa dipengaruhi komposisi sel jaringan (lihat subbab 3.5)."), ifelse(n_dn > n_up, "Gen downregulated lebih banyak daripada upregulated.", "Jumlah gen upregulated dan downregulated seimbang."))` Gen dengan signifikansi tertinggi ditunjukkan pada tabel berikut.
+
+```{r tabdeg}
+res_df %>% filter(status != "Tidak Signifikan") %>% arrange(padj) %>% head(10) %>%
+  transmute(Gen = label_tampil, log2FC = dec(log2FoldChange, 2),
+            padj = fmt_p(padj), Status = status) %>%
+  kable(caption = "Sepuluh DEG dengan padj terkecil.", align = "lrrl", row.names = FALSE)
+```
+
+`r if (nrow(slc) == 1) paste0("Gen *SLC2A2*, yang mengodekan transporter glukosa GLUT2 dan lazim dikaitkan dengan penginderaan glukosa sel beta, menunjukkan log2FC ", dec(slc$log2FoldChange, 2), " (padj ", fmt_p(slc$padj), "), ", ifelse(slc$status == "Downregulated", "yaitu menurun pada T2D. Arah ini konsisten dengan hipotesis gangguan penginderaan glukosa pada islet T2D, tetapi tetap bersifat asosiatif.", "tetapi tidak memenuhi kriteria penurunan pada ambang ini."))` Gen lain yang menonjol pada volcano plot adalah *ARG2* dan *RASGRP1* (menurun) serta *DKK3* dan *ALDOB* (meningkat).
+
+## Clustered Heatmap
+
+```{r heatmap, fig.height=6, fig.cap="Clustered heatmap gen DEG teratas (VST, z-score per gen). Baris dan kolom dikelompokkan dengan metode Ward.D2."}
+if (nrow(mat_sub) >= 2) {
+  pheatmap(mat_sub, scale = "row", clustering_method = "ward.D2",
+           annotation_col = ann_col, annotation_colors = list(Kondisi = COL_COND),
+           show_colnames = FALSE, fontsize_row = 7)
+}
+```
+
+Heatmap memuat **`r nrow(mat_sub)` gen DEG teratas** berdasarkan padj. Gen terbagi menjadi dua blok utama: blok yang lebih tinggi pada ND (di antaranya gen yang menurun pada T2D seperti *SLC2A2*, *ARG2*, dan *RASGRP1*) dan blok yang lebih tinggi pada T2D. `r ifelse(is.na(purity), "", paste0("Pemotongan dendrogram sampel menjadi dua klaster menempatkan ", round(100 * purity), "% sampel pada klaster yang sesuai dengan kondisinya. "))`Perlu dicatat bahwa gen dipilih berdasarkan perbedaan antar kondisi, sehingga pemisahan pada heatmap memang diharapkan dan tidak boleh dibaca sebagai validasi independen. Sampel yang berada di luar klaster kondisinya menandakan heterogenitas antardonor.
+
+## Jaringan Interaksi Protein dan Modul
+
+```{r ppi, fig.height=5.2, fig.cap="Jaringan PPI. Ukuran titik menunjukkan degree dan warna menunjukkan modul komunitas; label menandai 15 hub teratas."}
+top_h <- nodes_df %>% arrange(desc(degree)) %>% head(15)
+ggplot() +
+  geom_segment(data = edges_df, aes(x = x_from, y = y_from, xend = x_to, yend = y_to),
+               color = "grey80", alpha = 0.35, linewidth = 0.3) +
+  geom_point(data = nodes_df, aes(x, y, size = degree, color = community_label), alpha = 0.88) +
+  geom_text_repel(data = top_h, aes(x, y, label = gene_symbol), size = 3, fontface = "bold", max.overlaps = 15) +
+  scale_size_continuous(range = c(2, 8), name = "Degree") +
+  labs(color = "Komunitas") + theme_void(base_size = 12)
+```
+
+Jaringan terdiri dari **`r dec(nrow(nodes_df), 0)` protein** dan **`r dec(n_edges, 0)` interaksi** yang terbagi dalam **`r nrow(mod_summary)` modul** (metode `r best_method`). Validasi klasterisasi disajikan pada tabel berikut.
+
+```{r tabval}
+val_summary %>% transmute(Metode = metode, Komunitas = jumlah_komunitas,
+                          Modularitas = dec(modularity_obs, 3), `Z-score` = dec(z_score, 2)) %>%
+  kable(caption = "Perbandingan algoritma deteksi komunitas.", align = "lrrr", row.names = FALSE)
+```
+
+`r if (nrow(val_best) > 0) paste0("Metode terpilih memiliki modularitas ", dec(val_best$modularity_obs[1], 3), " dengan z-score ", dec(val_best$z_score[1], 2), ". ") else ""`Modularitas yang tinggi dengan z-score besar menunjukkan struktur komunitas yang jauh lebih kuat daripada jaringan acak, sehingga modul yang diperoleh bukan artefak topologi.
+
+```{r tabmod}
+tb_besar <- ms_besar %>%
+  transmute(Modul = modul_label, Protein = jumlah_protein, Up = upregulated, Down = downregulated,
+            `Rata2 log2FC` = dec(rata2_log2FC, 2), `Jalur utama` = as.character(jalur_utama_deskripsi),
+            FDR = ifelse(is.na(fdr_num), "-", fmt_p(fdr_num)))
+tb_kecil <- if (nrow(ms_kecil) > 0) {
+  data.frame(Modul = paste0("Modul kecil (", nrow(ms_kecil), " komunitas, <5 protein)"),
+             Protein = sum(ms_kecil$jumlah_protein), Up = sum(ms_kecil$upregulated),
+             Down = sum(ms_kecil$downregulated),
+             `Rata2 log2FC` = dec(weighted.mean(ms_kecil$rata2_log2FC, ms_kecil$jumlah_protein), 2),
+             `Jalur utama` = "Tidak ada jalur signifikan", FDR = "-", check.names = FALSE)
+} else NULL
+bind_rows(tb_besar, tb_kecil) %>%
+  kable(format = "pipe", caption = "Ringkasan modul protein dan jalur utamanya.")
+```
+
+Modul-modul terbesar dan jalur utamanya adalah sebagai berikut:
+
+```{r modlist, results='asis'}
+mb <- ms_besar %>% filter(jumlah_protein >= 20)
+for (i in seq_len(nrow(mb))) {
+  cat("- **", mb$modul_label[i], "**: jalur utama *", as.character(mb$jalur_utama_deskripsi[i]),
+      "* (FDR ", ifelse(is.na(mb$fdr_num[i]), "-", fmt_p(mb$fdr_num[i])), "); rata-rata log2FC ",
+      dec(mb$rata2_log2FC[i], 2), ".\n", sep = "")
+}
+```
+
+Hub dengan degree tertinggi beserta status ekspresinya disajikan pada tabel berikut.
+
+```{r tabhub}
+hubs %>% transmute(Gen = as.character(gene_symbol), Modul = as.character(community_label),
+                   Degree = dec(degree, 0), log2FC = dec(log2FoldChange, 2),
+                   padj = fmt_p(padj), Status = Status) %>%
+  kable(caption = "Sepuluh hub dengan degree tertinggi.", align = "llrrrl", row.names = FALSE)
+```
+
+## Interpretasi Biologis Terpadu
+
+**Ekspresi diferensial.** Pada T2D terdapat `r n_up` gen yang kelimpahan transkripnya meningkat dan `r n_dn` gen yang menurun dibanding ND. Perubahan ini bersifat asosiatif dan belum menunjukkan bahwa gen tersebut menyebabkan T2D.
+
+**Hub jaringan.**
+
+```{r hubtext, results='asis'}
+imun <- c(PTPRC = "CD45, penanda leukosit", ITGB2 = "CD18, integrin leukosit",
+          CSF1R = "reseptor faktor pertumbuhan makrofag", TYROBP = "adaptor sinyal sel mieloid",
+          CD74 = "rantai invarian MHC kelas II", CCL5 = "kemokin", FCGR3A = "reseptor Fc (CD16)",
+          ITGAX = "CD11c, penanda sel dendritik/mieloid")
+mat <- c(FN1 = "fibronektin", COL1A1 = "kolagen tipe I")
+h_imun <- names(imun)[names(imun) %in% hubs$gene_symbol]
+h_mat  <- names(mat)[names(mat) %in% hubs$gene_symbol]
+cat(nrow(hubs_deg), " dari 10 hub utama juga merupakan DEG (", gabung_nama(hubs_deg$gene_symbol), ")",
+    if (nrow(hubs_deg) > 0 && all(hubs_deg$Status == "Upregulated")) ", seluruhnya upregulated" else "", ". ", sep = "")
+if (length(h_imun) >= 3) {
+  cat("Sebagian besar hub adalah gen khas sel imun/mieloid: ",
+      paste0(h_imun, " (", imun[h_imun], ")", collapse = "; "), ". ", sep = "")
+  if (length(h_mat) > 0) cat("Hub lainnya berkaitan dengan matriks ekstraseluler: ",
+      paste0(h_mat, " (", mat[h_mat], ")", collapse = "; "), ". ", sep = "")
+  cat("Dengan demikian, struktur jaringan yang dibentuk gen diferensial didominasi oleh sinyal imun dan jaringan ikat, bukan oleh gen khas sel beta.\n")
+}
+```
+
+**Modul dan jalur.** `r if (nrow(enr) > 0) paste0("Terdapat ", dec(nrow(enr), 0), " hasil pengayaan dengan FDR < 0,05. Jalur dengan FDR terkecil meliputi ", gabung_nama(head(enr$description, 3)), ". Penanda keterkaitan metabolik islet pada pipeline menandai ", nrow(enr_islet), " hasil, tetapi penanda ini perlu dibaca hati-hati karena jalur peradangan dan matriks ekstraseluler ikut terhitung (misalnya ", gabung_nama(head(enr_islet$description, 3)), ").") else "Tidak ditemukan jalur dengan FDR < 0,05."` Temuan ini menjawab rumusan masalah ketiga: modul yang terbentuk lebih menggambarkan respons imun, peradangan, dan remodeling matriks daripada jalur sekresi insulin.
+
+**Penjelasan yang mungkin.** Hasil ini sejalan dengan bukti bahwa peradangan dan keberadaan makrofag di islet meningkat pada T2D (Ehses dkk., 2007; Donath & Shoelson, 2011). Namun data RNA-Seq *bulk* mengukur campuran seluruh sel dalam islet, sehingga kenaikan gen imun dapat mencerminkan bertambahnya sel imun (perubahan komposisi sel), bukan hanya perubahan ekspresi di dalam sel islet. Karena desain tidak menyesuaikan kovariat donor (misalnya usia, jenis kelamin, atau BMI) dan log2FC tidak disusutkan, sebagian ketimpangan arah (lebih banyak gen meningkat) mungkin dipengaruhi faktor tersebut. Penurunan gen seperti *SLC2A2* menjadi petunjuk perubahan pada sel islet itu sendiri. Dekonvolusi komposisi sel dan analisis dengan kovariat merupakan langkah lanjutan yang logis.
+
+<!-- ISI: tambahkan rujukan literatur lain yang relevan bila ada, misalnya pembahasan hub tertentu (TYROBP, CSF1R) pada islet manusia. -->
+
+**Keterbatasan.** (1) Ukuran sampel dan heterogenitas antardonor membatasi daya statistik. (2) Desain `~ condition` tidak mengendalikan kovariat donor. (3) Data *bulk* tidak membedakan tipe sel. (4) Jaringan STRING bergantung pada anotasi yang ada sehingga bias terhadap protein yang banyak diteliti. (5) Hasil bersifat eksploratif dan tidak membuktikan hubungan sebab-akibat; kandidat memerlukan validasi eksperimental. (6) Aplikasi bukan alat diagnosis klinis.
+
+# Arsitektur R Shiny dan Proposisi Nilai Edu-Technoecopreneurship
+
+## Arsitektur Aplikasi
+
+Aplikasi dirancang dalam dua lapis agar ringan dijalankan pada shinyapps.io:
+
+1. **Lapis komputasi** (`01_analysis_pipeline.R` dan skrip jaringan PPI): normalisasi dan DESeq2, VST, PCA, pengambilan jaringan STRING, deteksi komunitas, sentralitas, dan pengayaan jalur. Hasil disimpan sebagai `kel4_deseq2_results.rds` dan `kel4_ppi_results.rds`.
+2. **Lapis antarmuka** (`app.R`): hanya memuat berkas `.rds` dan melakukan penyaringan serta visualisasi, sehingga waktu muat singkat dan terhindar dari galat *timeout*.
+
+Menu aplikasi: Beranda (ringkasan, aksesi, sitasi, dan lisensi), Ekspresi Gen (Volcano, Heatmap, PCA, tabel gen), Jaringan PPI (graf, modul dan jalur, sentralitas), Interpretasi Biologis, dan Metodologi.
+
+## Interaktivitas
+
+Pengguna dapat mengatur ambang padj, ambang |log2FC|, dan jumlah gen heatmap. Volcano plot, heatmap, tabel gen, dan teks interpretasi diperbarui secara waktu nyata. Fitur lain mencakup penyorotan gen pada volcano, pencarian dan penyaringan tabel, filter modul komunitas pada jaringan PPI, serta unduhan PNG dan CSV.
+
+## Proposisi Nilai Edu-Technoecopreneurship
+
+- **Edukasi.** Mahasiswa dan peneliti dapat menelusuri perubahan ekspresi gen dan jejaring protein islet tanpa pemrograman, dengan keterangan "cara membaca" pada tiap grafik dan teks interpretasi yang menyesuaikan ambang pilihan pengguna.
+- **Teknologi.** Alur analisis baku (DESeq2, STRING, deteksi komunitas) dikemas menjadi purwarupa web yang dapat diakses melalui peramban dan reprodusibel melalui repositori GitHub.
+- **Kewirausahaan.** Produk berupa alat penapisan panel gen kandidat biomarker atau target terapi bagi peneliti, laboratorium riset, dan pengembang layanan diagnostik molekuler. Alat ini dapat dikembangkan menjadi layanan analitik berbasis web untuk dataset islet atau penyakit lain.
+- **Keberlanjutan.** Pemanfaatan data publik dan komputasi yang efisien menurunkan biaya riset awal, dan mendukung SDG 3 serta praktik sains terbuka (SDG 12).
+
+## Tautan
+
+- Aplikasi: https://isletscreen.shinyapps.io/islet/
+- Repositori: https://github.com/LuckyBoy721/bio-uas
+
+# Simpulan
+
+1. Analisis DESeq2 pada `r dec(n_gen, 0)` gen dari `r nrow(coldata)` sampel islet menemukan `r n_deg` DEG (`r n_up` upregulated, `r n_dn` downregulated) pada ambang padj < `r dec(PADJ, 2)` dan $|\log_2 FC| \geq$ `r LFC`.
+2. Jaringan PPI terbagi dalam `r nrow(mod_summary)` modul dengan metode `r best_method`, dan struktur komunitasnya divalidasi melalui modularitas dan z-score terhadap jaringan acak.
+3. `r if (nrow(hubs_deg) > 0) paste0(nrow(hubs_deg), " dari 10 hub utama (", gabung_nama(hubs_deg$gene_symbol), ") juga merupakan DEG. ") else "Hub utama tidak seluruhnya merupakan DEG. "`Hub dan jalur utamanya didominasi sinyal imun dan matriks ekstraseluler, yang dapat mencerminkan peradangan islet atau perubahan komposisi sel, sedangkan penurunan gen seperti *SLC2A2* mengarah pada perubahan pada sel islet itu sendiri.
+4. IsletScreen-T2D mengemas seluruh hasil menjadi aplikasi interaktif yang mendukung edukasi, penapisan kandidat biomarker, dan sains terbuka.
+
+Hasil ini bersifat eksploratif. Penelitian lanjutan perlu menyesuaikan kovariat donor, memisahkan kontribusi komposisi sel, serta memvalidasi kandidat secara eksperimental dan pada kohort independen.
+
+# Daftar Pustaka {-}
+
+Benjamini, Y., & Hochberg, Y. (1995). Controlling the false discovery rate: A practical and powerful approach to multiple testing. *Journal of the Royal Statistical Society: Series B*, 57(1), 289-300.
+
+Blondel, V. D., Guillaume, J.-L., Lambiotte, R., & Lefebvre, E. (2008). Fast unfolding of communities in large networks. *Journal of Statistical Mechanics: Theory and Experiment*, 2008(10), P10008.
+
+Csárdi, G., & Nepusz, T. (2006). The igraph software package for complex network research. *InterJournal, Complex Systems*, 1695.
+
+Donath, M. Y., & Shoelson, S. E. (2011). Type 2 diabetes as an inflammatory disease. *Nature Reviews Immunology*, 11(2), 98-107.
+
+Ehses, J. A., Perren, A., Eppler, E., Ribaux, P., Pospisilik, J. A., Maor-Cahn, R., ... & Donath, M. Y. (2007). Increased number of islet-associated macrophages in type 2 diabetes. *Diabetes*, 56(9), 2356-2370.
+
+Kolde, R. (2019). *pheatmap: Pretty Heatmaps* (R package version 1.0.12). https://CRAN.R-project.org/package=pheatmap
+
+Love, M. I., Huber, W., & Anders, S. (2014). Moderated estimation of fold change and dispersion for RNA-seq data with DESeq2. *Genome Biology*, 15(12), 550.
+
+Szklarczyk, D., Kirsch, R., Koutrouli, M., Nastou, K., Mehryary, F., Hachilif, R., ... & von Mering, C. (2023). The STRING database in 2023: Protein-protein association networks and functional enrichment analyses for any sequenced genome of interest. *Nucleic Acids Research*, 51(D1), D638-D646.
+
+Traag, V. A., Waltman, L., & van Eck, N. J. (2019). From Louvain to Leiden: Guaranteeing well-connected communities. *Scientific Reports*, 9, 5233.
+
+United Nations. (2015). *Transforming our world: The 2030 Agenda for Sustainable Development* (A/RES/70/1). United Nations.
+
+Wickham, H. (2016). *ggplot2: Elegant graphics for data analysis*. Springer-Verlag.
+
+Wigger, L., Barovic, M., Brunner, A. D., Marzetta, F., Schöniger, E., Mehl, F., ... & Solimena, M. (2021). Multi-omics profiling of living human pancreatic islet donors reveals heterogeneous beta cell trajectories towards type 2 diabetes. *Nature Metabolism*, 3(7), 1017-1031. NCBI GEO: GSE164416.
