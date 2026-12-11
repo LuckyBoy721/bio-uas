@@ -1,0 +1,3 @@
+"metode","jumlah_komunitas","modularity_obs","modularity_null_mean","modularity_null_sd","z_score","p_value_permutation","nmi_louvain_vs_leiden","ari_louvain_vs_leiden","string_ppi_expected_edges","string_ppi_observed_edges","string_ppi_pvalue"
+"Louvain",11,0.4622,0.1945,0.0032,83.97,0.001996,0.8037,0.7746,837,3117,1e-64
+"Leiden",13,0.4707,0.2057,0.0031,86.26,0.001996,0.8037,0.7746,837,3117,1e-64
